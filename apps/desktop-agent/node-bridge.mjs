@@ -266,29 +266,125 @@ async function handleExecute(action, params) {
     return { windows: list };
   }
 
-  if (action === 'focus_window' || action === 'minimize_window') {
+  if (action === 'focus_window' || action === 'minimize_window' || action === 'maximize_window') {
     const query = String(params.title || params.name || '').replace(/["`$]/g, '').trim();
-    if (!query) throw new Error('Window title or app name required');
-    const sw = action === 'minimize_window' ? 6 : 9;
+    const minimizeAll =
+      action === 'minimize_window' &&
+      (params.all === true || /^(all|sab|sabhi|desktop)$/i.test(query));
+
+    if (minimizeAll) {
+      await runPowerShell('(New-Object -ComObject Shell.Application).MinimizeAll()');
+      writeAudit(action, 'success', 'minimized all windows');
+      return { window: 'ALL', action };
+    }
+
+    const sw = action === 'minimize_window' ? 6 : action === 'maximize_window' ? 3 : 9;
     const matched = await runPowerShell(`
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public class NovaWin {
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+}
+"@
+$query = "${query}"
+if ([string]::IsNullOrWhiteSpace($query)) {
+  $hwnd = [NovaWin]::GetForegroundWindow()
+  if ($hwnd -ne [IntPtr]::Zero) {
+    [NovaWin]::ShowWindow($hwnd, ${sw}) | Out-Null
+    $sb = New-Object System.Text.StringBuilder 256
+    [NovaWin]::GetWindowText($hwnd, $sb, 256) | Out-Null
+    $t = $sb.ToString()
+    if ([string]::IsNullOrWhiteSpace($t)) { "Active Window" } else { $t }
+  }
+} else {
+  $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.MainWindowTitle -like "*$query*" -or $_.ProcessName -like "*$query*") } | Select-Object -First 1
+  if ($proc) {
+    [NovaWin]::ShowWindow($proc.MainWindowHandle, ${sw}) | Out-Null
+    if (${sw} -ne 6) { [NovaWin]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null }
+    if ([string]::IsNullOrWhiteSpace($proc.MainWindowTitle)) { $proc.ProcessName } else { $proc.MainWindowTitle }
+  }
+}
+    `);
+    if (!matched) {
+      throw new Error(query ? `No open window found matching "${query}".` : 'No active window found.');
+    }
+    writeAudit(action, 'success', matched);
+    return { window: matched, action };
+  }
+
+  if (action === 'type_text') {
+    const text = String(params.text ?? '');
+    if (!text) throw new Error('Text to type is required');
+    const targetApp = String(params.target_app || params.app || '').replace(/["`$]/g, '').trim();
+    const pressEnter = Boolean(params.press_enter);
+    const b64 = Buffer.from(text, 'utf8').toString('base64');
+
+    await runPowerShell(`
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class NovaFocus {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 }
 "@
-$proc = Get-Process | Where-Object { $_.MainWindowTitle -like "*${query}*" -or $_.ProcessName -like "*${query}*" } | Select-Object -First 1
-if ($proc -and $proc.MainWindowHandle -ne 0) {
-  [NovaWin]::ShowWindow($proc.MainWindowHandle, ${sw}) | Out-Null
-  if (${sw} -eq 9) { [NovaWin]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null }
-  $proc.MainWindowTitle
+$target = "${targetApp}"
+if (-not [string]::IsNullOrWhiteSpace($target)) {
+  $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.MainWindowTitle -like "*$target*" -or $_.ProcessName -like "*$target*") } | Select-Object -First 1
+  if ($proc) {
+    [NovaFocus]::ShowWindow($proc.MainWindowHandle, 9) | Out-Null
+    [NovaFocus]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null
+    Start-Sleep -Milliseconds 250
+  }
 }
+$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("${b64}"))
+Set-Clipboard -Value $txt
+Start-Sleep -Milliseconds 80
+[System.Windows.Forms.SendKeys]::SendWait("^v")
+${pressEnter ? 'Start-Sleep -Milliseconds 60; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")' : ''}
     `);
-    if (!matched) throw new Error(`No open window found matching "${query}".`);
-    writeAudit(action, 'success', matched);
-    return { window: matched, action };
+    writeAudit(action, 'success', `${targetApp || 'active'} (${text.length} chars)`);
+    return { typed: true, length: text.length, target: targetApp || 'active_window' };
+  }
+
+  if (action === 'press_shortcut') {
+    const rawCombo = String(params.keys || params.shortcut || '').trim().toLowerCase();
+    if (!rawCombo) throw new Error('Shortcut keys required');
+    const sendKeysMap = {
+      'ctrl+s': '^s',
+      'ctrl+c': '^c',
+      'ctrl+v': '^v',
+      'ctrl+a': '^a',
+      'ctrl+z': '^z',
+      'ctrl+w': '^w',
+      'ctrl+t': '^t',
+      'ctrl+n': '^n',
+      'alt+tab': '%{TAB}',
+      'alt+f4': '%{F4}',
+      enter: '{ENTER}',
+      escape: '{ESC}',
+      esc: '{ESC}',
+      tab: '{TAB}',
+      space: ' ',
+    };
+    if (rawCombo === 'win+d' || rawCombo === 'desktop') {
+      await runPowerShell('(New-Object -ComObject Shell.Application).MinimizeAll()');
+      writeAudit(action, 'success', 'win+d');
+      return { shortcut: 'win+d' };
+    }
+    const keys = sendKeysMap[rawCombo];
+    if (!keys) {
+      throw new Error(`Unsupported shortcut "${rawCombo}". Supported: ${Object.keys(sendKeysMap).join(', ')}, win+d`);
+    }
+    await runPowerShell(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait("${keys}")`);
+    writeAudit(action, 'success', rawCombo);
+    return { shortcut: rawCombo };
   }
 
   if (action === 'volume_up') {
@@ -437,9 +533,31 @@ if ($proc -and $proc.MainWindowHandle -ne 0) {
     return { deleted: target };
   }
 
+  if (action === 'open_folder') {
+    const target = resolveUserPath(params.path || 'Desktop');
+    if (!fs.existsSync(target)) throw new Error(`Folder not found: ${target}`);
+    spawn('explorer.exe', [target], { detached: true, stdio: 'ignore' }).unref();
+    const entries = fs
+      .readdirSync(target, { withFileTypes: true })
+      .slice(0, 40)
+      .map((d) => ({ name: d.name, is_dir: d.isDirectory() }));
+    writeAudit(action, 'success', target);
+    return { opened_folder: target, path: target, entries };
+  }
+
   if (action === 'open_vscode') {
-    const target = resolveUserPath(params.path);
-    spawn('code', [target], { detached: true, stdio: 'ignore', shell: true }).unref();
+    const target = resolveUserPath(params.path || process.cwd());
+    const localCodeExe = path.join(
+      process.env.LOCALAPPDATA || '',
+      'Programs',
+      'Microsoft VS Code',
+      'Code.exe'
+    );
+    if (fs.existsSync(localCodeExe)) {
+      spawn(localCodeExe, [target], { detached: true, stdio: 'ignore', shell: false }).unref();
+    } else {
+      spawn('code', [target], { detached: true, stdio: 'ignore', shell: true }).unref();
+    }
     writeAudit(action, 'success', target);
     return { opened_in_vscode: target };
   }
@@ -525,6 +643,9 @@ const server = http.createServer(async (req, res) => {
         'list_windows',
         'focus_window',
         'minimize_window',
+        'maximize_window',
+        'type_text',
+        'press_shortcut',
         'volume_up',
         'volume_down',
         'volume_mute',
@@ -535,6 +656,7 @@ const server = http.createServer(async (req, res) => {
         'list_files',
         'search_files',
         'create_folder',
+        'open_folder',
         'open_file',
         'read_file',
         'create_document',

@@ -19,6 +19,7 @@ import {
 } from '@/lib/db';
 import { generateAIResponse } from '@/lib/ai/providers';
 import { parseStructuredPlan } from './plan-parser.ts';
+import { matchLocalLaptopIntent } from './local-laptop-intent.ts';
 import { fetchStockQuote } from '@/lib/services/stocks';
 import { executeDesktopAgentCommand, pingDesktopAgent } from '@/lib/services/desktop-bridge';
 import { containsSensitiveSecret } from '@/lib/security/sanitize';
@@ -103,7 +104,10 @@ Tool args reference:
   * close_app: { "name": string } (requires approval)
   * list_windows: {}
   * focus_window: { "title": string }
-  * minimize_window: { "title": string }
+  * minimize_window: { "title"?: string, "all"?: boolean } (omit title to minimize active window, or set all:true to minimize all)
+  * maximize_window: { "title"?: string }
+  * type_text: { "text": string, "target_app"?: "code"|"notepad"|"chrome"|string, "press_enter"?: boolean }
+  * press_shortcut: { "keys": "ctrl+s"|"ctrl+c"|"ctrl+v"|"ctrl+a"|"ctrl+z"|"ctrl+w"|"ctrl+t"|"alt+tab"|"win+d"|"enter"|"escape" }
   * volume_up: { "steps"?: number }
   * volume_down: { "steps"?: number }
   * volume_mute: {}
@@ -112,6 +116,7 @@ Tool args reference:
   * media_prev: {}
   * system_stats: {} (CPU, RAM, Disk, Battery %)
   * list_files: { "path"?: "Desktop"|"Downloads"|"Documents"|string }
+  * open_folder: { "path"?: "Desktop"|"Downloads"|"Documents"|string } (opens Windows File Explorer + lists files)
   * search_files: { "query": string, "path"?: string }
   * create_folder: { "path": string }
   * open_file: { "path": string }
@@ -192,24 +197,30 @@ export async function runNovaOrchestrator(
 
     plan = parseStructuredPlan(aiRes.text);
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'AI provider unavailable';
-    await logActivity({
-      agent: 'Orchestrator',
-      action: 'AI generation failed',
-      status: 'error',
-      detail: errMsg,
-    });
-    const fallbackMsg: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: `I encountered an issue reaching the AI engine: ${errMsg}. Please verify your API key in environment configuration.`,
-      agent: 'Orchestrator',
-      gesture: 'neutral',
-      expression: 'empathetic',
-      createdAt: new Date().toISOString(),
-    };
-    await appendChatMessage(fallbackMsg);
-    return { assistantMessage: fallbackMsg, pendingConfirmations: [] };
+    // If Gemini is temporarily overloaded (503/429), fall back to instant local Hindi/English laptop command parser
+    const localPlan = matchLocalLaptopIntent(userText);
+    if (localPlan) {
+      plan = localPlan;
+    } else {
+      const errMsg = err instanceof Error ? err.message : 'AI provider unavailable';
+      await logActivity({
+        agent: 'Orchestrator',
+        action: 'AI generation failed',
+        status: 'error',
+        detail: errMsg,
+      });
+      const fallbackMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: `AI इंजन अभी व्यस्त है (${errMsg.slice(0, 120)})। कृपया एक सेकंड बाद फिर से बोलें।`,
+        agent: 'Orchestrator',
+        gesture: 'neutral',
+        expression: 'empathetic',
+        createdAt: new Date().toISOString(),
+      };
+      await appendChatMessage(fallbackMsg);
+      return { assistantMessage: fallbackMsg, pendingConfirmations: [] };
+    }
   }
 
   const toolActions: NonNullable<ChatMessage['toolActions']> = [];
@@ -386,7 +397,7 @@ export async function runNovaOrchestrator(
                   }`
                 );
               }
-            } else if (action === 'list_files' && Array.isArray(r.entries)) {
+            } else if ((action === 'list_files' || action === 'open_folder') && Array.isArray(r.entries)) {
               const names = (r.entries as Array<{ name: string; is_dir: boolean }>)
                 .slice(0, 8)
                 .map((e) => (e.is_dir ? `[${e.name}]` : e.name));

@@ -64,15 +64,19 @@ export async function generateAIResponse(req: ProviderRequest): Promise<Provider
         },
       });
 
-    const candidates = Array.from(
-      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'])
-    );
+    const attemptSequence = [
+      primaryModel,
+      'gemini-3.5-flash-lite',
+      'gemini-3-flash-preview',
+      primaryModel,
+    ];
 
     let activeModel = primaryModel;
     let response;
     let lastErr: unknown = null;
 
-    for (const candidate of candidates) {
+    for (let i = 0; i < attemptSequence.length; i += 1) {
+      const candidate = attemptSequence[i];
       try {
         activeModel = candidate;
         response = await runGemini(candidate);
@@ -90,6 +94,9 @@ export async function generateAIResponse(req: ProviderRequest): Promise<Provider
           msg.includes('no longer available');
         if (!retryable) {
           throw err;
+        }
+        if (i < attemptSequence.length - 1) {
+          await new Promise((r) => setTimeout(r, 450 * (i + 1)));
         }
       }
     }

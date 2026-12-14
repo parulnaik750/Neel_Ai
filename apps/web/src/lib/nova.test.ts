@@ -20,6 +20,7 @@ import {
 import { extractYouTubeVideoId } from './services/youtube.ts';
 import { getGoogleRedirectUri, getInstagramRedirectUri } from './services/oauth.ts';
 import { parseStructuredPlan } from './ai/plan-parser.ts';
+import { matchLocalLaptopIntent } from './ai/local-laptop-intent.ts';
 import {
   createTask,
   listTasks,
@@ -196,4 +197,12 @@ test('encryption, prompt-injection detection, upload validation, and OAuth redir
   const fencedJson = parseStructuredPlan('```json\n{"reply":"ठीक है","agent":"DesktopAgent","gesture":"confirming","expression":"friendly","toolCalls":[]}\n```');
   assert.equal(fencedJson.reply, 'ठीक है');
   assert.equal(fencedJson.agent, 'DesktopAgent');
+
+  const minIntent = matchLocalLaptopIntent('window minimize karo');
+  assert.equal(minIntent?.toolCalls?.[0]?.tool, 'desktop_action');
+  assert.equal(minIntent?.toolCalls?.[0]?.args?.action, 'minimize_window');
+
+  const typeIntent = matchLocalLaptopIntent('vscode me type karo console.log("hi")');
+  assert.equal(typeIntent?.toolCalls?.[0]?.args?.action, 'type_text');
+  assert.equal((typeIntent?.toolCalls?.[0]?.args?.params as Record<string, unknown>)?.target_app, 'code');
 });
