@@ -188,12 +188,45 @@ for ($i = 0; $i -lt ${Math.min(15, Math.max(1, repeats))}; $i++) {
   await runPowerShell(script);
 }
 
+let knownFolders = {
+  desktop: path.join(os.homedir(), 'Desktop'),
+  documents: path.join(os.homedir(), 'Documents'),
+  downloads: path.join(os.homedir(), 'Downloads'),
+  loaded: false,
+};
+
+async function initKnownFolders() {
+  if (knownFolders.loaded) return;
+  try {
+    const raw = await runPowerShell(`
+      $d = [Environment]::GetFolderPath('Desktop')
+      $m = [Environment]::GetFolderPath('MyDocuments')
+      $dl = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
+      [PSCustomObject]@{ desktop=$d; documents=$m; downloads=$dl } | ConvertTo-Json -Compress
+    `);
+    const parsed = JSON.parse(raw);
+    knownFolders = {
+      desktop: parsed.desktop || knownFolders.desktop,
+      documents: parsed.documents || knownFolders.documents,
+      downloads: parsed.downloads || knownFolders.downloads,
+      loaded: true,
+    };
+  } catch {
+    knownFolders.loaded = true;
+  }
+}
+
+void initKnownFolders();
+
 function resolveUserPath(rawPath) {
   const trimmed = String(rawPath || '').trim();
   if (!trimmed) return os.homedir();
-  if (/^desktop$/i.test(trimmed)) return path.join(os.homedir(), 'Desktop');
-  if (/^downloads$/i.test(trimmed)) return path.join(os.homedir(), 'Downloads');
-  if (/^documents$/i.test(trimmed)) return path.join(os.homedir(), 'Documents');
+  if (/^desktop$/i.test(trimmed)) return knownFolders.desktop;
+  if (/^downloads$/i.test(trimmed)) return knownFolders.downloads;
+  if (/^documents$/i.test(trimmed)) return knownFolders.documents;
+  if (/^desktop[\\/]/i.test(trimmed)) return path.join(knownFolders.desktop, trimmed.slice(8));
+  if (/^downloads[\\/]/i.test(trimmed)) return path.join(knownFolders.downloads, trimmed.slice(10));
+  if (/^documents[\\/]/i.test(trimmed)) return path.join(knownFolders.documents, trimmed.slice(10));
   if (trimmed.startsWith('~')) return path.join(os.homedir(), trimmed.slice(1));
   return path.resolve(trimmed);
 }
