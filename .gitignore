@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js / Build
+.next/
+.next_old_*/
+apps/web/AGENTS.md
+out/
+build/
+dist/
+
+# Environment & Secrets (NEVER commit real keys)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Local runtime databases & logs
+apps/web/data/
+apps/web/public/renders/
+*.sqlite
+*.db
+*.log
+npm-debug.log*
+
+# Python / Windows Desktop Agent
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+apps/desktop-agent/dist/
+apps/desktop-agent/build/
+apps/desktop-agent/data/
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json

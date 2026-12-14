@@ -1,0 +1,19 @@
+{
+  "name": "nova-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NOVA — Next-Generation Virtual Human AI Assistant (Neel Persona)",
+  "workspaces": [
+    "apps/web",
+    "packages/shared"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=apps/web run dev",
+    "agent": "node apps/desktop-agent/node-bridge.mjs",
+    "build": "npm --workspace=apps/web run build",
+    "start": "npm --workspace=apps/web run start",
+    "lint": "npm --workspace=apps/web run lint",
+    "typecheck": "npm --workspace=packages/shared run typecheck && npm --workspace=apps/web run typecheck",
+    "test": "npm --workspace=apps/web run test"
+  }
+}
