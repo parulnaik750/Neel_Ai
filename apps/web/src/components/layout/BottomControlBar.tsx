@@ -131,6 +131,27 @@ export function BottomControlBar({
 
         {/* Controls cluster */}
         <div className="flex items-center gap-1.5">
+          {/* Language Quick Toggle (HI / EN) */}
+          <button
+            type="button"
+            onClick={() => {
+              const nextLang = voiceSettings.language === 'hi-IN' ? 'en-US' : 'hi-IN';
+              updateVoiceSettings({ language: nextLang });
+              if (useNovaStore.getState().isListening) {
+                voiceEngine.stopListening();
+                setTimeout(() => {
+                  voiceEngine.startListening((spokenText) => {
+                    void onSendMessage(spokenText);
+                  });
+                }, 150);
+              }
+            }}
+            title="Switch Voice Language (Hindi / English)"
+            className="flex h-10 items-center rounded-lg border border-cyan-500/35 bg-zinc-900/90 px-2.5 font-mono text-[11px] font-semibold text-cyan-300 hover:border-cyan-400"
+          >
+            {voiceSettings.language === 'hi-IN' ? 'HI' : 'EN'}
+          </button>
+
           {/* Hands-Free Auto-Listen Toggle */}
           <button
             type="button"

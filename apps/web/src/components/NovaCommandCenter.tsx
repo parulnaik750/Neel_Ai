@@ -349,7 +349,7 @@ export function NovaCommandCenter() {
                   ) : latestAssistant ? (
                     latestAssistant.content
                   ) : (
-                    'NOVA Voice Core is online. Press the microphone button and speak in Hindi, Hinglish, or English to control apps, volume, media, files, and browser on your laptop.'
+                    'नमस्ते! मैं NOVA हूँ — आपका वॉइस लैपटॉप असिस्टेंट। बस बोलिए, मैं आपके लैपटॉप के ऐप्स, वॉल्यूम, मीडिया, फाइल्स और ब्राउज़र कंट्रोल कर सकता हूँ।'
                   )}
                 </div>
               </div>

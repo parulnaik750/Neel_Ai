@@ -105,8 +105,8 @@ export const useNovaStore = create<NovaStoreState>((set) => ({
   voiceSettings: {
     provider: 'elevenlabs',
     voiceId: '',
-    language: 'en-US',
-    accent: 'Natural Neutral',
+    language: 'hi-IN',
+    accent: 'Indian Hindi / English',
     speed: 1.0,
     volume: 0.9,
     personality: 'friendly',

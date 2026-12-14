@@ -78,8 +78,8 @@ function buildSystemPrompt(params: {
 }): string {
   const langInstruction =
     params.language === 'hi-IN'
-      ? 'Respond primarily in natural conversational Hindi (Devanagari or Hinglish where technical terms fit naturally) unless the user asks in English.'
-      : 'Respond in natural, warm, intelligent English (or match Hindi if the user writes in Hindi).';
+      ? 'ALWAYS write your "reply" in proper, natural, conversational Devanagari Hindi (हिन्दी लिपि में, जैसे: "नमस्ते, मैं अभी क्रोम खोल रहा हूँ।") with natural masculine/neutral phrasing ("कर रहा हूँ", "खोल दिया है"). NEVER write Hindi in Roman/English letters (Hinglish) because the voice synthesizer needs Devanagari script to pronounce Hindi properly! Only use English if the user explicitly asks to speak in English.'
+      : 'Respond in natural, warm, intelligent English — or if the user speaks/writes in Hindi or Hinglish, reply in proper Devanagari Hindi (हिन्दी) so voice synthesis pronounces it naturally.';
 
   return `You are NOVA, a futuristic voice-controlled AI Core operating the user's Windows laptop (no human persona—pure intelligent voice core).
 Personality style: ${params.personality}.
@@ -191,7 +191,7 @@ export async function runNovaOrchestrator(
     memoriesText,
     tasksText,
     remindersText,
-    language: input.language ?? 'en-US',
+    language: input.language ?? 'hi-IN',
     personality: input.personality ?? 'friendly',
     desktopReachable: desktopStatus.reachable,
   });
@@ -401,24 +401,44 @@ export async function runNovaOrchestrator(
             const r = res.result as Record<string, unknown>;
             if (action === 'system_stats') {
               const bat = r.battery as { percent?: number; charging?: boolean } | null;
-              desktopNotes.push(
-                `CPU: ${r.cpu_percent}%, RAM: ${r.ram_percent}% (${r.ram_used_gb}/${r.ram_total_gb} GB)${
-                  bat ? `, Battery: ${bat.percent}%${bat.charging ? ' (Charging)' : ''}` : ''
-                }`
-              );
+              if ((input.language ?? 'hi-IN') === 'hi-IN') {
+                desktopNotes.push(
+                  `सीपीयू: ${r.cpu_percent}%, रैम: ${r.ram_percent}% (${r.ram_used_gb}/${r.ram_total_gb} GB)${
+                    bat ? `, बैटरी: ${bat.percent}%${bat.charging ? ' (चार्ज हो रही है)' : ''}` : ''
+                  }`
+                );
+              } else {
+                desktopNotes.push(
+                  `CPU: ${r.cpu_percent}%, RAM: ${r.ram_percent}% (${r.ram_used_gb}/${r.ram_total_gb} GB)${
+                    bat ? `, Battery: ${bat.percent}%${bat.charging ? ' (Charging)' : ''}` : ''
+                  }`
+                );
+              }
             } else if (action === 'list_files' && Array.isArray(r.entries)) {
               const names = (r.entries as Array<{ name: string; is_dir: boolean }>)
                 .slice(0, 8)
                 .map((e) => (e.is_dir ? `[${e.name}]` : e.name));
-              desktopNotes.push(`Files in ${String(r.path ?? '')}: ${names.join(', ')}`);
+              desktopNotes.push(
+                (input.language ?? 'hi-IN') === 'hi-IN'
+                  ? `फोल्डर की फाइल्स: ${names.join(', ')}`
+                  : `Files in ${String(r.path ?? '')}: ${names.join(', ')}`
+              );
             } else if (action === 'list_windows' && Array.isArray(r.windows)) {
               const titles = (r.windows as Array<{ MainWindowTitle?: string }>)
                 .slice(0, 6)
                 .map((w) => w.MainWindowTitle)
                 .filter(Boolean);
-              desktopNotes.push(`Open windows: ${titles.join(' | ')}`);
+              desktopNotes.push(
+                (input.language ?? 'hi-IN') === 'hi-IN'
+                  ? `खुली हुई विंडोज़: ${titles.join(' | ')}`
+                  : `Open windows: ${titles.join(' | ')}`
+              );
             } else if (action === 'take_screenshot' && r.saved_to) {
-              desktopNotes.push(`Screenshot saved to ${String(r.saved_to)}`);
+              desktopNotes.push(
+                (input.language ?? 'hi-IN') === 'hi-IN'
+                  ? `स्क्रीनशॉट सेव हो गया है।`
+                  : `Screenshot saved to ${String(r.saved_to)}`
+              );
             }
           }
           toolActions.push({
