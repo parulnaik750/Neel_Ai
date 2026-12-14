@@ -23,7 +23,7 @@ export async function pingDesktopAgent(customUrl?: string): Promise<DesktopAgent
   const { url, secret } = getDesktopAgentConfig(customUrl);
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
+    const timeout = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(`${url}/health`, {
       headers: secret ? { 'x-nova-token': secret } : undefined,
       signal: controller.signal,

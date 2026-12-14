@@ -106,9 +106,14 @@ async function runPowerShell(script, timeoutMs = 12000) {
   return stdout.trim();
 }
 
-let cachedWmi = { cpuPercent: 0, battery: null, disk: null, updatedAt: 0 };
+async function getSystemStats() {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const ramPercent = Number((((totalMem - freeMem) / totalMem) * 100).toFixed(1));
+  let cpuPercent = 0;
+  let battery = null;
+  let disk = null;
 
-async function refreshWmiStats() {
   try {
     const raw = await runPowerShell(`
       $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
@@ -123,45 +128,29 @@ async function refreshWmiStats() {
       } | ConvertTo-Json -Compress
     `);
     const parsed = JSON.parse(raw);
-    cachedWmi = {
-      cpuPercent: Number(parsed.cpu ?? 0),
-      battery:
-        parsed.batteryPercent !== null && parsed.batteryPercent !== undefined
-          ? { percent: parsed.batteryPercent, charging: Boolean(parsed.batteryCharging) }
-          : null,
-      disk:
-        parsed.diskFreeGb !== null && parsed.diskTotalGb !== null
-          ? { freeGb: parsed.diskFreeGb, totalGb: parsed.diskTotalGb }
-          : null,
-      updatedAt: Date.now(),
-    };
-  } catch {
-    // Ignore transient WMI error
-  }
-}
-
-async function getSystemStats(fast = false) {
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const ramPercent = Number((((totalMem - freeMem) / totalMem) * 100).toFixed(1));
-
-  if (!fast || Date.now() - cachedWmi.updatedAt > 15000) {
-    if (fast) {
-      void refreshWmiStats();
-    } else {
-      await refreshWmiStats();
+    cpuPercent = Number(parsed.cpu ?? 0);
+    if (parsed.batteryPercent !== null && parsed.batteryPercent !== undefined) {
+      battery = {
+        percent: parsed.batteryPercent,
+        charging: Boolean(parsed.batteryCharging),
+      };
     }
+    if (parsed.diskFreeGb !== null && parsed.diskTotalGb !== null) {
+      disk = { freeGb: parsed.diskFreeGb, totalGb: parsed.diskTotalGb };
+    }
+  } catch {
+    // Fallback to Node OS metrics
   }
 
   return {
     hostname: os.hostname(),
     os: `${os.type()} ${os.release()}`,
-    cpu_percent: cachedWmi.cpuPercent,
+    cpu_percent: cpuPercent,
     ram_percent: ramPercent,
     ram_used_gb: Number(((totalMem - freeMem) / 1024 ** 3).toFixed(1)),
     ram_total_gb: Number((totalMem / 1024 ** 3).toFixed(1)),
-    battery: cachedWmi.battery,
-    disk: cachedWmi.disk,
+    battery,
+    disk,
     uptime_seconds: Math.floor((Date.now() - START_TIME) / 1000),
   };
 }
@@ -514,7 +503,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && req.url === '/health') {
-    const stats = await getSystemStats(true);
+    const stats = await getSystemStats();
     sendJson(res, 200, {
       ok: true,
       engine: 'nova-node-windows-bridge',
