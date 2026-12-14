@@ -22,6 +22,7 @@ interface SpeechRecognitionInstance {
 class NovaVoiceEngine {
   private audioContext: AudioContext | null = null;
   private currentAudio: HTMLAudioElement | null = null;
+  private currentBufferSource: AudioBufferSourceNode | null = null;
   private currentObjectUrl: string | null = null;
   private rafId: number | null = null;
   private abortController: AbortController | null = null;
@@ -70,6 +71,23 @@ class NovaVoiceEngine {
     }
   }
 
+  public unlockAudio(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      if (!this.audioContext) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        this.audioContext = new AudioCtx();
+      }
+      if (this.audioContext.state === 'suspended') {
+        void this.audioContext.resume();
+      }
+    } catch {
+      // ignore unlock errors
+    }
+  }
+
   public setTranscriptHandler(cb: (text: string) => void): void {
     this.transcriptCallback = cb;
   }
@@ -103,6 +121,15 @@ class NovaVoiceEngine {
     if (this.safetyTimeout !== null) {
       window.clearTimeout(this.safetyTimeout);
       this.safetyTimeout = null;
+    }
+    if (this.currentBufferSource) {
+      try {
+        this.currentBufferSource.stop();
+        this.currentBufferSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.currentBufferSource = null;
     }
     if (this.currentAudio) {
       this.currentAudio.pause();
@@ -195,59 +222,78 @@ class NovaVoiceEngine {
         });
       }
 
-      const blob = await res.blob();
+      const arrayBuf = await res.arrayBuffer();
+      const ctx = await this.tryResumeAudioContext();
+
+      if (ctx) {
+        try {
+          const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+          const source = ctx.createBufferSource();
+          source.buffer = decoded;
+          source.playbackRate.value = store.voiceSettings.speed;
+
+          const gain = ctx.createGain();
+          gain.gain.value = store.voiceSettings.volume;
+
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.65;
+
+          source.connect(analyser);
+          analyser.connect(gain);
+          gain.connect(ctx.destination);
+          this.currentBufferSource = source;
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const pumpLipSync = () => {
+            if (!this.currentBufferSource) return;
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            const binEnd = Math.min(36, dataArray.length);
+            for (let i = 2; i < binEnd; i += 1) sum += dataArray[i];
+            const avg = sum / Math.max(1, binEnd - 2);
+            useNovaStore.getState().setMouthOpenness(Math.min(1, Math.max(0, (avg - 14) / 105)));
+            useNovaStore.getState().setAudioEnergy(Math.min(1, avg / 140));
+            this.rafId = requestAnimationFrame(pumpLipSync);
+          };
+
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              this.stopSpeaking();
+              resolve();
+            };
+            this.safetyTimeout = window.setTimeout(finish, 35_000);
+            source.onended = finish;
+            source.start(0);
+            this.rafId = requestAnimationFrame(pumpLipSync);
+          });
+          return;
+        } catch {
+          // Fall through to HTMLAudioElement playback
+        }
+      }
+
+      const blob = new Blob([arrayBuf], { type: 'audio/mpeg' });
       const objectUrl = URL.createObjectURL(blob);
       this.currentObjectUrl = objectUrl;
 
       const audio = new Audio(objectUrl);
       audio.volume = store.voiceSettings.volume;
       audio.playbackRate = store.voiceSettings.speed;
-      audio.crossOrigin = 'anonymous';
       this.currentAudio = audio;
 
-      const ctx = await this.tryResumeAudioContext();
-
-      if (ctx) {
-        const source = ctx.createMediaElementSource(audio);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.65;
-        source.connect(analyser);
-        analyser.connect(ctx.destination);
-
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-        const pumpLipSync = () => {
-          if (!this.currentAudio || this.currentAudio.paused || this.currentAudio.ended) {
-            return;
-          }
-          analyser.getByteFrequencyData(dataArray);
-          let sum = 0;
-          const binEnd = Math.min(36, dataArray.length);
-          for (let i = 2; i < binEnd; i += 1) {
-            sum += dataArray[i];
-          }
-          const avg = sum / Math.max(1, binEnd - 2);
-          const normalized = Math.min(1, Math.max(0, (avg - 14) / 105));
-          useNovaStore.getState().setMouthOpenness(normalized);
-          useNovaStore.getState().setAudioEnergy(Math.min(1, avg / 140));
-          this.rafId = requestAnimationFrame(pumpLipSync);
-        };
-
-        await this.playAudioElement(audio, () => {
-          this.rafId = requestAnimationFrame(pumpLipSync);
-        });
-      } else {
-        // Play without Web Audio analyser so suspended AudioContext never causes silence or hang
-        let tick = 0;
-        await this.playAudioElement(audio, () => {
-          this.fallbackTimer = window.setInterval(() => {
-            tick += 0.35;
-            const env = Math.abs(Math.sin(tick * 2.4)) * 0.65 + 0.2;
-            useNovaStore.getState().setMouthOpenness(env);
-            useNovaStore.getState().setAudioEnergy(0.55);
-          }, 60);
-        });
-      }
+      let tick = 0;
+      await this.playAudioElement(audio, () => {
+        this.fallbackTimer = window.setInterval(() => {
+          tick += 0.35;
+          const env = Math.abs(Math.sin(tick * 2.4)) * 0.65 + 0.2;
+          useNovaStore.getState().setMouthOpenness(env);
+          useNovaStore.getState().setAudioEnergy(0.55);
+        }, 60);
+      });
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       await this.speakWithBrowserSynthesis(cleanText);

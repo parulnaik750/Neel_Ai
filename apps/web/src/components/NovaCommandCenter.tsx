@@ -223,6 +223,7 @@ export function NovaCommandCenter() {
     // Attempt immediate always-on mic start; also bind one-time interaction unlock for browser autoplay/mic rules
     const initialAttempt = setTimeout(tryAutoStartMic, 350);
     const unlockOnce = () => {
+      voiceEngine.unlockAudio();
       tryAutoStartMic();
       window.removeEventListener('pointerdown', unlockOnce);
       window.removeEventListener('keydown', unlockOnce);
