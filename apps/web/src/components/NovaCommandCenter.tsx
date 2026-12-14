@@ -176,8 +176,13 @@ export function NovaCommandCenter() {
         store.addPendingConfirmation(conf);
       }
 
-      // Speak naturally via ElevenLabs (voiceEngine auto-resumes always-on mic after speaking)
-      await voiceEngine.speak(data.assistantMessage.content);
+      // Release busy lock immediately so UI never stalls while audio plays
+      isBusyRef.current = false;
+      setIsBusy(false);
+      requestAbortRef.current = null;
+
+      // Speak naturally via ElevenLabs (voiceEngine pauses & resumes always-on mic automatically)
+      void voiceEngine.speak(data.assistantMessage.content);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       const errText = err instanceof Error ? err.message : 'Request failed';
