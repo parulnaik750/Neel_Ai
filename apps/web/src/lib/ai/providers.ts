@@ -64,21 +64,38 @@ export async function generateAIResponse(req: ProviderRequest): Promise<Provider
         },
       });
 
+    const candidates = Array.from(
+      new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-3-flash-preview'])
+    );
+
     let activeModel = primaryModel;
     let response;
-    try {
-      response = await runGemini(activeModel);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (
-        activeModel !== 'gemini-3.5-flash-lite' &&
-        (msg.includes('NOT_FOUND') || msg.includes('404') || msg.includes('no longer available'))
-      ) {
-        activeModel = 'gemini-3.5-flash-lite';
-        response = await runGemini(activeModel);
-      } else {
-        throw err;
+    let lastErr: unknown = null;
+
+    for (const candidate of candidates) {
+      try {
+        activeModel = candidate;
+        response = await runGemini(candidate);
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const retryable =
+          msg.includes('NOT_FOUND') ||
+          msg.includes('404') ||
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('429') ||
+          msg.includes('no longer available');
+        if (!retryable) {
+          throw err;
+        }
       }
+    }
+
+    if (lastErr || !response) {
+      throw lastErr instanceof Error ? lastErr : new Error('Gemini provider unavailable.');
     }
 
     const text = response.text?.trim() ?? '';
