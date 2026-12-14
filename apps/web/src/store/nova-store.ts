@@ -111,7 +111,7 @@ export const useNovaStore = create<NovaStoreState>((set) => ({
     volume: 0.9,
     personality: 'friendly',
     muted: false,
-    autoListen: false,
+    autoListen: true,
   },
   updateVoiceSettings: (patch) =>
     set((s) => ({ voiceSettings: { ...s.voiceSettings, ...patch } })),

@@ -27,8 +27,13 @@ class NovaVoiceEngine {
   private abortController: AbortController | null = null;
   private recognition: SpeechRecognitionInstance | null = null;
   private fallbackTimer: number | null = null;
-
   private warnedFallback = false;
+
+  // Always-on hands-free state
+  private transcriptCallback: ((text: string) => void) | null = null;
+  private wantAlwaysListening = false;
+  private restartTimer: number | null = null;
+  private pausedForSpeech = false;
 
   private async ensureAudioContext(): Promise<AudioContext> {
     if (!this.audioContext) {
@@ -41,6 +46,19 @@ class NovaVoiceEngine {
       await this.audioContext.resume();
     }
     return this.audioContext;
+  }
+
+  public setTranscriptHandler(cb: (text: string) => void): void {
+    this.transcriptCallback = cb;
+  }
+
+  public isSpeechSupported(): boolean {
+    if (typeof window === 'undefined') return false;
+    const w = window as unknown as {
+      SpeechRecognition?: unknown;
+      webkitSpeechRecognition?: unknown;
+    };
+    return Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
   }
 
   public stopSpeaking(): void {
@@ -76,6 +94,19 @@ class NovaVoiceEngine {
     if (store.avatarState === 'speaking') {
       store.setAvatarState(store.isListening ? 'listening' : 'idle');
     }
+
+    // Resume always-on mic right after NOVA finishes speaking
+    if (
+      this.pausedForSpeech &&
+      store.voiceSettings.autoListen &&
+      !store.emergencyStopped &&
+      this.transcriptCallback
+    ) {
+      this.pausedForSpeech = false;
+      this.scheduleRestart(250);
+    } else {
+      this.pausedForSpeech = false;
+    }
   }
 
   public async speak(text: string): Promise<void> {
@@ -84,10 +115,19 @@ class NovaVoiceEngine {
       return;
     }
 
+    // Pause active mic while speaking to prevent echo/self-triggering
+    const wasListening = this.wantAlwaysListening || store.isListening;
     this.stopSpeaking();
+    if (wasListening && store.voiceSettings.autoListen) {
+      this.pausedForSpeech = true;
+      this.pauseRecognitionOnly();
+    }
 
     const cleanText = text.replace(/```[\s\S]*?```/g, 'Code block generated on screen.').trim();
-    if (!cleanText) return;
+    if (!cleanText) {
+      this.pausedForSpeech = false;
+      return;
+    }
 
     store.setIsSpeaking(true);
     store.setAvatarState('speaking');
@@ -151,7 +191,6 @@ class NovaVoiceEngine {
           return;
         }
         analyser.getByteFrequencyData(dataArray);
-        // Focus on human speech formants (approx 150Hz - 3kHz bins)
         let sum = 0;
         const binEnd = Math.min(36, dataArray.length);
         for (let i = 2; i < binEnd; i += 1) {
@@ -183,7 +222,6 @@ class NovaVoiceEngine {
       });
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
-      // Graceful fallback to browser speech synthesis if ElevenLabs fails or is offline
       await this.speakWithBrowserSynthesis(cleanText);
     }
   }
@@ -200,13 +238,12 @@ class NovaVoiceEngine {
     utterance.rate = store.voiceSettings.speed;
     utterance.volume = store.voiceSettings.volume;
 
-    // Pick a natural male voice if available
     const voices = window.speechSynthesis.getVoices();
     const preferred =
       voices.find(
         (v) =>
           v.lang.startsWith(store.voiceSettings.language.slice(0, 2)) &&
-          /male|daniel|david|ryan|neel|google|microsoft/i.test(v.name)
+          /male|daniel|david|ryan|google|microsoft/i.test(v.name)
       ) ?? voices.find((v) => v.lang.startsWith(store.voiceSettings.language.slice(0, 2)));
     if (preferred) utterance.voice = preferred;
 
@@ -231,12 +268,60 @@ class NovaVoiceEngine {
     });
   }
 
-  public startListening(onFinalTranscript: (text: string) => void): {
+  private clearRestartTimer(): void {
+    if (this.restartTimer !== null) {
+      window.clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
+  private pauseRecognitionOnly(): void {
+    this.clearRestartTimer();
+    if (this.recognition) {
+      const rec = this.recognition;
+      this.recognition = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    const store = useNovaStore.getState();
+    store.setIsListening(false);
+    store.setLiveTranscript('');
+  }
+
+  private scheduleRestart(delayMs = 300): void {
+    this.clearRestartTimer();
+    this.restartTimer = window.setTimeout(() => {
+      this.restartTimer = null;
+      const store = useNovaStore.getState();
+      if (
+        this.wantAlwaysListening &&
+        !this.pausedForSpeech &&
+        !store.isSpeaking &&
+        !store.emergencyStopped &&
+        this.transcriptCallback
+      ) {
+        this.startListening(this.transcriptCallback);
+      }
+    }, delayMs);
+  }
+
+  public startListening(onFinalTranscript?: (text: string) => void): {
     supported: boolean;
+    started?: boolean;
     error?: string;
   } {
     if (typeof window === 'undefined') {
       return { supported: false, error: 'Browser environment required.' };
+    }
+
+    if (onFinalTranscript) {
+      this.transcriptCallback = onFinalTranscript;
     }
 
     const SpeechRec =
@@ -252,9 +337,19 @@ class NovaVoiceEngine {
       };
     }
 
-    // Barge-in: interrupt NOVA if user starts talking
-    this.stopSpeaking();
-    this.stopListening();
+    this.wantAlwaysListening = true;
+    this.pausedForSpeech = false;
+    this.clearRestartTimer();
+
+    // Barge-in if NOVA is speaking
+    if (useNovaStore.getState().isSpeaking) {
+      this.stopSpeaking();
+    }
+
+    // Already listening cleanly
+    if (this.recognition) {
+      return { supported: true, started: true };
+    }
 
     const store = useNovaStore.getState();
     const recognition = new SpeechRec();
@@ -274,49 +369,78 @@ class NovaVoiceEngine {
         }
       }
       useNovaStore.getState().setLiveTranscript(interim || finalChunk);
-      if (finalChunk.trim()) {
+      if (finalChunk.trim() && this.transcriptCallback) {
         useNovaStore.getState().setLiveTranscript('');
-        onFinalTranscript(finalChunk.trim());
+        this.transcriptCallback(finalChunk.trim());
       }
     };
 
     recognition.onerror = (ev) => {
+      const code = ev.error;
+      // Normal silent timeouts should auto-restart seamlessly without stopping always-on mic
+      if (code === 'no-speech' || code === 'aborted' || code === 'network') {
+        return;
+      }
+
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        this.wantAlwaysListening = false;
+        this.pauseRecognitionOnly();
+        useNovaStore.getState().pushNotification({
+          title: 'Microphone Permission Needed',
+          message: 'Allow microphone access in your browser bar so NOVA can stay always listening.',
+          severity: 'warning',
+        });
+        return;
+      }
+
       useNovaStore.getState().pushNotification({
         title: 'Microphone Notice',
-        message: `Voice recognition status: ${ev.error}`,
+        message: `Voice recognition status: ${code}`,
         severity: 'warning',
       });
-      this.stopListening();
     };
 
     recognition.onend = () => {
-      if (useNovaStore.getState().isListening) {
-        useNovaStore.getState().setIsListening(false);
-        if (useNovaStore.getState().avatarState === 'listening') {
-          useNovaStore.getState().setAvatarState('idle');
-        }
+      this.recognition = null;
+      const st = useNovaStore.getState();
+      st.setIsListening(false);
+      if (st.avatarState === 'listening') {
+        st.setAvatarState(st.isSpeaking ? 'speaking' : 'idle');
+      }
+      // Keep always-on mic alive automatically when enabled
+      if (
+        this.wantAlwaysListening &&
+        st.voiceSettings.autoListen &&
+        !this.pausedForSpeech &&
+        !st.isSpeaking &&
+        !st.emergencyStopped
+      ) {
+        this.scheduleRestart(300);
       }
     };
 
-    this.recognition = recognition;
-    recognition.start();
-    store.setIsListening(true);
-    store.setAvatarState('listening');
-    return { supported: true };
+    try {
+      this.recognition = recognition;
+      recognition.start();
+      store.setIsListening(true);
+      store.setAvatarState('listening');
+      return { supported: true, started: true };
+    } catch (err) {
+      this.recognition = null;
+      store.setIsListening(false);
+      return {
+        supported: true,
+        started: false,
+        error: err instanceof Error ? err.message : 'Waiting for user gesture to start microphone.',
+      };
+    }
   }
 
   public stopListening(): void {
-    if (this.recognition) {
-      try {
-        this.recognition.stop();
-      } catch {
-        // ignore already stopped
-      }
-      this.recognition = null;
-    }
+    this.wantAlwaysListening = false;
+    this.pausedForSpeech = false;
+    this.pauseRecognitionOnly();
     const store = useNovaStore.getState();
-    store.setIsListening(false);
-    store.setLiveTranscript('');
     if (store.avatarState === 'listening') {
       store.setAvatarState('idle');
     }

@@ -48,10 +48,12 @@ export function BottomControlBar({
 
   const toggleMic = () => {
     if (isListening) {
+      updateVoiceSettings({ autoListen: false });
       voiceEngine.stopListening();
       return;
     }
     if (emergencyStopped) setEmergencyStopped(false);
+    updateVoiceSettings({ autoListen: true });
     const res = voiceEngine.startListening((spokenText) => {
       void onSendMessage(spokenText);
     });
@@ -132,16 +134,27 @@ export function BottomControlBar({
           {/* Hands-Free Auto-Listen Toggle */}
           <button
             type="button"
-            onClick={() => updateVoiceSettings({ autoListen: !voiceSettings.autoListen })}
-            title="Hands-free continuous listening after NOVA replies"
-            className={`flex h-10 items-center gap-1 rounded-lg border px-2.5 text-xs ${
+            onClick={() => {
+              const next = !voiceSettings.autoListen;
+              updateVoiceSettings({ autoListen: next });
+              if (next) {
+                if (emergencyStopped) setEmergencyStopped(false);
+                voiceEngine.startListening((spokenText) => {
+                  void onSendMessage(spokenText);
+                });
+              } else {
+                voiceEngine.stopListening();
+              }
+            }}
+            title="Always-On Mic: automatically keep listening whenever you speak"
+            className={`flex h-10 items-center gap-1.5 rounded-lg border px-2.5 text-xs ${
               voiceSettings.autoListen
                 ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
                 : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-cyan-500/40'
             }`}
           >
-            <span className={`h-2 w-2 rounded-full ${voiceSettings.autoListen ? 'bg-emerald-400' : 'bg-zinc-600'}`} />
-            <span className="hidden lg:inline">Hands-Free</span>
+            <span className={`h-2 w-2 rounded-full ${voiceSettings.autoListen ? 'animate-pulse bg-emerald-400' : 'bg-zinc-600'}`} />
+            <span className="hidden lg:inline">Always-On</span>
           </button>
 
           {/* Interrupt NOVA */}

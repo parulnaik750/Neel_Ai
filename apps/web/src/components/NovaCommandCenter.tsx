@@ -53,6 +53,8 @@ export function NovaCommandCenter() {
 
   const [isBusy, setIsBusy] = useState(false);
   const requestAbortRef = useRef<AbortController | null>(null);
+  const isBusyRef = useRef(false);
+  const sendRef = useRef<(text: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -119,18 +121,21 @@ export function NovaCommandCenter() {
   };
 
   const handleSendMessage = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || isBusyRef.current) return;
+    isBusyRef.current = true;
     const store = useNovaStore.getState();
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'user',
-      content: text,
+      content: trimmed,
       createdAt: new Date().toISOString(),
     };
     addMessage(userMsg);
     setIsBusy(true);
     store.setAvatarState('thinking');
     store.setAvatarGesture('thinking');
-    store.setCurrentTaskLabel(`Processing: "${text.slice(0, 45)}..."`);
+    store.setCurrentTaskLabel(`Processing: "${trimmed.slice(0, 45)}..."`);
 
     const controller = new AbortController();
     requestAbortRef.current = controller;
@@ -140,7 +145,7 @@ export function NovaCommandCenter() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: text,
+          message: trimmed,
           provider: aiProvider,
           language: voiceSettings.language,
           personality: voiceSettings.personality,
@@ -171,15 +176,8 @@ export function NovaCommandCenter() {
         store.addPendingConfirmation(conf);
       }
 
-      // Speak naturally via ElevenLabs (with real-time core bloom sync)
+      // Speak naturally via ElevenLabs (voiceEngine auto-resumes always-on mic after speaking)
       await voiceEngine.speak(data.assistantMessage.content);
-
-      // Hands-free auto-listen loop if enabled
-      if (useNovaStore.getState().voiceSettings.autoListen && !useNovaStore.getState().emergencyStopped) {
-        voiceEngine.startListening((spokenText) => {
-          void handleSendMessage(spokenText);
-        });
-      }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       const errText = err instanceof Error ? err.message : 'Request failed';
@@ -192,10 +190,47 @@ export function NovaCommandCenter() {
       });
       store.setAvatarState('idle');
     } finally {
+      isBusyRef.current = false;
       setIsBusy(false);
       requestAbortRef.current = null;
     }
   };
+
+  useEffect(() => {
+    sendRef.current = handleSendMessage;
+  });
+
+  useEffect(() => {
+    voiceEngine.setTranscriptHandler((spokenText) => {
+      void sendRef.current(spokenText);
+    });
+
+    const tryAutoStartMic = () => {
+      const st = useNovaStore.getState();
+      if (!st.voiceSettings.autoListen || st.emergencyStopped || st.isListening || st.isSpeaking) {
+        return;
+      }
+      voiceEngine.startListening((spokenText) => {
+        void sendRef.current(spokenText);
+      });
+    };
+
+    // Attempt immediate always-on mic start; also bind one-time interaction unlock for browser autoplay/mic rules
+    const initialAttempt = setTimeout(tryAutoStartMic, 350);
+    const unlockOnce = () => {
+      tryAutoStartMic();
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
+
+    return () => {
+      clearTimeout(initialAttempt);
+      window.removeEventListener('pointerdown', unlockOnce);
+      window.removeEventListener('keydown', unlockOnce);
+    };
+  }, []);
 
   const renderSecondaryModule = () => {
     switch (activeModule) {
