@@ -19,6 +19,7 @@ import {
 } from './security/sanitize.ts';
 import { extractYouTubeVideoId } from './services/youtube.ts';
 import { getGoogleRedirectUri, getInstagramRedirectUri } from './services/oauth.ts';
+import { parseStructuredPlan } from './ai/plan-parser.ts';
 import {
   createTask,
   listTasks,
@@ -187,4 +188,12 @@ test('encryption, prompt-injection detection, upload validation, and OAuth redir
     getInstagramRedirectUri('http://localhost:3000'),
     'http://localhost:3000/api/auth/instagram/callback'
   );
+
+  const hindiPlain = parseStructuredPlan('हाँ, मुझे आपकी आवाज़ साफ सुनाई दे रही है।');
+  assert.equal(hindiPlain.reply, 'हाँ, मुझे आपकी आवाज़ साफ सुनाई दे रही है।');
+  assert.equal(hindiPlain.agent, 'MainAssistantAgent');
+
+  const fencedJson = parseStructuredPlan('```json\n{"reply":"ठीक है","agent":"DesktopAgent","gesture":"confirming","expression":"friendly","toolCalls":[]}\n```');
+  assert.equal(fencedJson.reply, 'ठीक है');
+  assert.equal(fencedJson.agent, 'DesktopAgent');
 });

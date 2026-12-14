@@ -1,7 +1,5 @@
 import type {
   AIProviderId,
-  AvatarExpression,
-  AvatarGesture,
   ChatMessage,
   PendingConfirmation,
 } from '@nova/shared';
@@ -20,6 +18,7 @@ import {
   saveMemory,
 } from '@/lib/db';
 import { generateAIResponse } from '@/lib/ai/providers';
+import { parseStructuredPlan } from './plan-parser.ts';
 import { fetchStockQuote } from '@/lib/services/stocks';
 import { executeDesktopAgentCommand, pingDesktopAgent } from '@/lib/services/desktop-bridge';
 import { containsSensitiveSecret } from '@/lib/security/sanitize';
@@ -36,28 +35,6 @@ export interface OrchestratorResult {
   assistantMessage: ChatMessage;
   pendingConfirmations: PendingConfirmation[];
   suggestedModule?: string;
-}
-
-interface PlannedToolCall {
-  tool:
-    | 'create_task'
-    | 'create_reminder'
-    | 'save_memory'
-    | 'create_meeting_note'
-    | 'fetch_stock_quote'
-    | 'add_youtube_idea'
-    | 'prepare_instagram_reel'
-    | 'desktop_action';
-  args: Record<string, unknown>;
-}
-
-interface StructuredAgentPlan {
-  reply: string;
-  agent: string;
-  gesture: AvatarGesture;
-  expression: AvatarExpression;
-  suggestedModule?: string;
-  toolCalls?: PlannedToolCall[];
 }
 
 const DESTRUCTIVE_DESKTOP_ACTIONS = new Set([
@@ -203,7 +180,7 @@ export async function runNovaOrchestrator(
     detail: userText.slice(0, 100),
   });
 
-  let plan: StructuredAgentPlan;
+  let plan;
   try {
     const aiRes = await generateAIResponse({
       provider: input.provider ?? 'gemini',
@@ -213,12 +190,7 @@ export async function runNovaOrchestrator(
       temperature: 0.5,
     });
 
-    const cleaned = aiRes.text
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    plan = JSON.parse(cleaned) as StructuredAgentPlan;
+    plan = parseStructuredPlan(aiRes.text);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'AI provider unavailable';
     await logActivity({
